@@ -1,0 +1,51 @@
+# Sobe a API e o Postgres juntos. Da raiz do repositório: make todo-pg
+services:
+  api:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      # host "postgres" = nome do serviço abaixo (o Docker resolve o nome na rede interna)
+      DATABASE_URL: postgres://todo:todo@postgres:5432/todo?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy # só sobe a API quando o banco estiver pronto
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: todo
+      POSTGRES_PASSWORD: todo
+      POSTGRES_DB: todo
+    ports:
+      - "5432:5432" # acesso da sua máquina (DBeaver, TablePlus, psql)
+    volumes:
+      - postgres-data:/var/lib/postgresql # os dados sobrevivem a reinícios do container
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U todo -d todo"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # Roda os testes, inclusive os de integração, contra o banco todo_test.
+  # O profile "test" faz este serviço NÃO subir com "docker compose up".
+  test:
+    image: golang:1.27
+    profiles: ["test"]
+    working_dir: /app
+    volumes:
+      - .:/app
+      - go-mod-cache:/go/pkg/mod
+      - go-build-cache:/root/.cache/go-build
+    environment:
+      TEST_DATABASE_URL: postgres://todo:todo@postgres:5432/todo_test?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: go test -v -race ./...
+
+volumes:
+  postgres-data:
+  go-mod-cache:
+  go-build-cache:
