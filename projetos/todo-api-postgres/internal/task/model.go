@@ -10,15 +10,22 @@ import (
 	"unicode/utf8"
 )
 
-// Task é o modelo da API.
+// Task é o modelo da API e também a tabela do banco.
 //
-// As struct tags `json:"..."` definem o nome de cada campo no JSON.
-// Sem elas, o JSON sairia com os nomes do Go: "ID", "Title", "CreatedAt".
+// Um mesmo campo pode ter várias struct tags, cada uma lida por uma biblioteca:
+//   - json:"..." é lida pelo encoding/json: define o nome do campo no JSON
+//   - gorm:"..." é lida pelo GORM: define como a coluna é criada no banco
+//
+// Convenções do GORM que dispensam configuração (≈ as convenções do Drizzle/Prisma):
+//   - struct Task       → tabela "tasks" (plural, snake_case)
+//   - campo ID          → chave primária com auto incremento
+//   - campo CreatedAt   → preenchido automaticamente ao criar
+//   - nomes CamelCase   → colunas snake_case (CreatedAt → created_at)
 type Task struct {
-	ID        int64     `json:"id"`
-	Title     string    `json:"title"`
-	Done      bool      `json:"done"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        int64     `json:"id" gorm:"primaryKey"`
+	Title     string    `json:"title" gorm:"not null"`
+	Done      bool      `json:"done" gorm:"not null;default:false"`
+	CreatedAt time.Time `json:"created_at" gorm:"not null"`
 }
 
 // Erros "sentinela": valores fixos que quem chama compara com errors.Is

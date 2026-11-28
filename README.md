@@ -28,8 +28,8 @@ O código é montado no container como volume: edite no editor e rode com `make`
 
 - **[TODO API](projetos/todo-api)**: API REST de tarefas com a estrutura de um projeto
   Go real (`cmd/`, `internal/`, testes, Dockerfile de produção). Rode com `make todo`.
-- **[TODO API com Postgres](projetos/todo-api-postgres)**: a mesma API salvando no Postgres
-  (pgx, Docker Compose, testes de integração). Rode com `make todo-pg`.
+- **[TODO API com Postgres](projetos/todo-api-postgres)**: a mesma API salvando no Postgres com GORM
+  (Docker Compose, testes de integração). Rode com `make todo-pg`.
 
 ## Estrutura
 
@@ -41,7 +41,7 @@ O código é montado no container como volume: edite no editor e rode com `make`
 │       └── *.go           # código executável
 ├── projetos/
 │   ├── todo-api/          # API REST com dados em memória
-│   └── todo-api-postgres/ # a mesma API com Postgres
+│   └── todo-api-postgres/ # a mesma API com Postgres + GORM
 ├── Dockerfile             # imagem com o toolchain do Go
 ├── compose.yml            # serviços de desenvolvimento (Go e a todo-api)
 ├── Makefile               # atalhos

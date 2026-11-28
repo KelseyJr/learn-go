@@ -13,7 +13,7 @@ import (
 // pulados. Para rodar: make todo-pg-test
 
 // newTestStore conecta no banco de teste, cria a tabela e apaga os dados dos testes anteriores.
-func newTestStore(test *testing.T) *PostgresStore {
+func newTestStore(test *testing.T) *GormStore {
 	test.Helper()
 
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
@@ -21,23 +21,28 @@ func newTestStore(test *testing.T) *PostgresStore {
 		test.Skip("TEST_DATABASE_URL não definida: pulando testes com Postgres")
 	}
 
-	pool, err := database.Connect(test.Context(), databaseURL)
+	db, err := database.Connect(test.Context(), databaseURL, false)
 	if err != nil {
 		test.Fatalf("conectar ao banco de teste: %v", err)
 	}
-	test.Cleanup(pool.Close) // ≈ afterEach: fecha o pool quando o teste terminar
+	// ≈ afterEach: fecha as conexões quando o teste terminar
+	test.Cleanup(func() { _ = database.Close(db) })
 
-	if err := database.Migrate(test.Context(), pool); err != nil {
-		test.Fatalf("aplicar schema: %v", err)
+	if err := database.Migrate(db, &Task{}); err != nil {
+		test.Fatalf("migrate: %v", err)
 	}
-	// Cada teste começa com a tabela vazia e os IDs reiniciados em 1
-	if _, err := pool.Exec(test.Context(), `TRUNCATE tasks RESTART IDENTITY`); err != nil {
+	// Cada teste começa com a tabela vazia e os IDs reiniciados em 1.
+	// Exec roda um SQL escrito à mão: o GORM também permite isso quando precisa.
+	if err := db.Exec(`TRUNCATE tasks RESTART IDENTITY`).Error; err != nil {
 		test.Fatalf("limpar tabela: %v", err)
 	}
-	return NewPostgresStore(pool)
+	return NewGormStore(db)
 }
 
-func TestPostgresStoreCRUD(test *testing.T) {
+// Estes testes são os mesmos da versão com pgx: o comportamento esperado do Store
+// não mudou, só a implementação.
+
+func TestGormStoreCRUD(test *testing.T) {
 	store := newTestStore(test)
 	ctx := test.Context() // context que é cancelado quando o teste termina
 
@@ -76,7 +81,7 @@ func TestPostgresStoreCRUD(test *testing.T) {
 	}
 }
 
-func TestPostgresStoreNotFound(test *testing.T) {
+func TestGormStoreNotFound(test *testing.T) {
 	store := newTestStore(test)
 	ctx := test.Context()
 
@@ -91,7 +96,37 @@ func TestPostgresStoreNotFound(test *testing.T) {
 	}
 }
 
-func TestPostgresStoreListEmpty(test *testing.T) {
+// Garante que o Select do Update funciona: sem ele, o GORM ignoraria done = false
+// (zero value) e a tarefa continuaria marcada como concluída no banco.
+func TestGormStoreUpdateSavesZeroValues(test *testing.T) {
+	store := newTestStore(test)
+	ctx := test.Context()
+
+	task, err := store.Create(ctx, "Ir e voltar")
+	if err != nil {
+		test.Fatalf("Create: %v", err)
+	}
+
+	task.Done = true
+	if _, err := store.Update(ctx, task); err != nil {
+		test.Fatalf("Update para done=true: %v", err)
+	}
+
+	task.Done = false
+	if _, err := store.Update(ctx, task); err != nil {
+		test.Fatalf("Update para done=false: %v", err)
+	}
+
+	saved, err := store.Get(ctx, task.ID)
+	if err != nil {
+		test.Fatalf("Get: %v", err)
+	}
+	if saved.Done {
+		test.Errorf("done=false não foi salvo: o banco ainda tem done=true")
+	}
+}
+
+func TestGormStoreListEmpty(test *testing.T) {
 	store := newTestStore(test)
 
 	tasks, err := store.List(test.Context())

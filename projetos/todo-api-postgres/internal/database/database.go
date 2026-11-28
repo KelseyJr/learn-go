@@ -1,46 +1,88 @@
-// Package database cuida da conexão com o Postgres e da criação das tabelas.
+// Package database cuida da conexão com o Postgres via GORM e da criação das tabelas.
 package database
 
 import (
 	"context"
-	_ "embed" // habilita a diretiva //go:embed (o "_" importa só pelos efeitos)
 	"fmt"
+	"log/slog"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
-// schema recebe o conteúdo de schema.sql em tempo de COMPILAÇÃO: o arquivo vai
-// embutido no binário, então o executável não depende dele em produção
-// (≈ um fs.readFileSync feito durante o build).
+// Connect abre a conexão com o Postgres pelo GORM e confirma que o banco responde.
 //
-//go:embed schema.sql
-var schema string
-
-// Connect abre um pool de conexões com o Postgres e confirma que o banco responde.
+// O *gorm.DB devolvido (≈ o `db` do Drizzle/Prisma) já mantém um pool de conexões
+// por baixo e é seguro para usar de várias goroutines ao mesmo tempo.
 //
-// O pool (≈ new Pool() do node-postgres) mantém várias conexões abertas e
-// empresta uma para cada query. É seguro usá-lo de várias goroutines ao mesmo tempo.
-func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("configurar pool: %w", err)
+// Com logSQL = true, todo SQL que o GORM gerar aparece no log: ótimo para aprender
+// o que cada método do GORM vira no banco.
+func Connect(ctx context.Context, databaseURL string, logSQL bool) (*gorm.DB, error) {
+	logLevel := logger.Warn // por padrão, só avisos (ex.: queries lentas) e erros
+	if logSQL {
+		logLevel = logger.Info // mostra todos os SQLs
 	}
 
-	// pgxpool.New não conecta de imediato; o Ping garante que o banco está acessível
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
+	db, err := gorm.Open(postgres.Open(databaseURL), &gorm.Config{
+		Logger: logger.NewSlogLogger(slog.Default(), logger.Config{
+			SlowThreshold:             200 * time.Millisecond,
+			LogLevel:                  logLevel,
+			IgnoreRecordNotFoundError: true, // "não encontrado" é esperado (vira 404), não é erro
+			// Mostra o SQL como ele é enviado de verdade: com $1, $2... no lugar dos valores.
+			// Sem isso, o log "encaixa" os valores no texto só para exibir, o que dá a falsa
+			// impressão de concatenação e ainda grava dados dos usuários no log.
+			ParameterizedQueries: true,
+		}),
+		// O Postgres guarda datas com precisão de microssegundos. Arredondar aqui
+		// faz o created_at devolvido no POST ser igual ao que o GET lê depois.
+		NowFunc: func() time.Time {
+			return time.Now().UTC().Truncate(time.Microsecond)
+		},
+	})
+	if err != nil {
 		return nil, fmt.Errorf("conectar ao banco: %w", err)
 	}
-	return pool, nil
+
+	if err := Ping(ctx, db); err != nil {
+		return nil, err
+	}
+	return db, nil
 }
 
-// Migrate cria as tabelas, se ainda não existirem.
+// Ping verifica se o banco está respondendo. É usado também pelo /health.
+func Ping(ctx context.Context, db *gorm.DB) error {
+	sqlDB, err := db.DB() // o *sql.DB da biblioteca padrão que o GORM usa por baixo
+	if err != nil {
+		return fmt.Errorf("obter conexão: %w", err)
+	}
+	if err := sqlDB.PingContext(ctx); err != nil {
+		return fmt.Errorf("banco não respondeu: %w", err)
+	}
+	return nil
+}
+
+// Close fecha todas as conexões do pool.
+func Close(db *gorm.DB) error {
+	sqlDB, err := db.DB()
+	if err != nil {
+		return err
+	}
+	return sqlDB.Close()
+}
+
+// Migrate cria ou atualiza as tabelas dos models informados (AutoMigrate).
 //
-// Projetos maiores usam ferramentas de migration (goose, golang-migrate), que
-// versionam cada alteração do banco em arquivos numerados. Para uma tabela, isto basta.
-func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	if _, err := pool.Exec(ctx, schema); err != nil {
-		return fmt.Errorf("aplicar schema: %w", err)
+// Os models chegam como parâmetro (`models ...any`) para este pacote não precisar
+// importar o pacote task, o que criaria um ciclo de imports (task → database → task).
+//
+// O AutoMigrate cria tabelas, colunas e índices que faltam, mas NUNCA apaga nem
+// renomeia colunas. Em produção, muitos times preferem migrations versionadas
+// (goose, golang-migrate) para ter controle exato do que muda no banco.
+func Migrate(db *gorm.DB, models ...any) error {
+	if err := db.AutoMigrate(models...); err != nil {
+		return fmt.Errorf("auto migrate: %w", err)
 	}
 	return nil
 }

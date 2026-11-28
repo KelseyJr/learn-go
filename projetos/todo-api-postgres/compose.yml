@@ -7,6 +7,7 @@ services:
     environment:
       # host "postgres" = nome do serviço abaixo (o Docker resolve o nome na rede interna)
       DATABASE_URL: postgres://todo:todo@postgres:5432/todo?sslmode=disable
+      LOG_SQL: "true" # mostra no log cada SQL gerado pelo GORM (bom para aprender)
     depends_on:
       postgres:
         condition: service_healthy # só sobe a API quando o banco estiver pronto

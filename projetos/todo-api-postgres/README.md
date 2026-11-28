@@ -1,8 +1,12 @@
-# TODO API com Postgres
+# TODO API com Postgres (GORM)
 
-A mesma API do [`todo-api`](../todo-api), agora salvando as tarefas no **Postgres**.
-O objetivo é ver na prática o ganho da interface `Store`: **o `handler.go` não mudou
-uma linha**. Entrou um `PostgresStore` com os mesmos métodos, e o `main.go` passou a usá-lo.
+A mesma API do [`todo-api`](../todo-api), agora salvando as tarefas no **Postgres**
+usando o **GORM**, o ORM mais usado em Go. O objetivo é ver na prática o ganho da
+interface `Store`: **o `handler.go` não mudou uma linha**. Entrou um `GormStore` com
+os mesmos métodos, e o `main.go` passou a usá-lo.
+
+> A primeira versão deste projeto usava SQL escrito à mão com o driver pgx.
+> Ela continua no histórico do Git (commit `f54edc2`), útil para comparar.
 
 ```bash
 make todo-pg        # sobe API + Postgres em http://localhost:8080 (Ctrl+C para parar)
@@ -27,95 +31,133 @@ senha e banco `todo`.
 
 ```
 projetos/todo-api-postgres/
-├── go.mod / go.sum                ← + dependência pgx (o driver do Postgres)
-├── compose.yml                    ← NOVO: API + Postgres + serviço de testes
-├── docker/postgres-init.sql       ← NOVO: cria o banco de testes (todo_test)
-├── cmd/api/main.go                ← conecta no banco e usa o PostgresStore
+├── go.mod / go.sum              ← + GORM e o driver de Postgres dele
+├── compose.yml                  ← NOVO: API + Postgres + serviço de testes
+├── docker/postgres-init.sql     ← NOVO: cria o banco de testes (todo_test)
+├── cmd/api/main.go              ← conecta no banco e usa o GormStore
 └── internal/
-    ├── database/                  ← NOVO
-    │   ├── database.go            ←   Connect (pool) e Migrate (cria a tabela)
-    │   └── schema.sql             ←   CREATE TABLE tasks
-    ├── httpx/                     ← igual
+    ├── database/database.go     ← NOVO: Connect, Ping, Close e Migrate (AutoMigrate)
+    ├── httpx/                   ← igual
     └── task/
-        ├── model.go               ← igual
-        ├── handler.go             ← igual (nem uma linha mudou)
-        ├── handler_test.go        ← igual (continua usando o MemoryStore)
-        ├── memory_store.go        ← igual (era store.go; agora só os testes usam)
-        ├── postgres_store.go      ← NOVO: o mesmo CRUD, em SQL
-        └── postgres_store_test.go ← NOVO: testes de integração com o banco
+        ├── model.go             ← + tags gorm:"..." na struct Task
+        ├── handler.go           ← igual (nem uma linha mudou)
+        ├── handler_test.go      ← igual (continua usando o MemoryStore)
+        ├── memory_store.go      ← igual (era store.go; agora só os testes usam)
+        ├── gorm_store.go        ← NOVO: o mesmo CRUD, com GORM
+        └── gorm_store_test.go   ← NOVO: testes de integração com o banco
 ```
 
 A troca de armazenamento no `main.go`:
 
 ```go
-store := task.NewMemoryStore()       // antes
-store := task.NewPostgresStore(pool) // agora
-handler := task.NewHandler(store)    // igual: o Handler só conhece a interface Store
+store := task.NewMemoryStore()  // todo-api
+store := task.NewGormStore(db)  // aqui
+handler := task.NewHandler(store) // igual: o Handler só conhece a interface Store
 ```
 
-## pgx: o driver do Postgres
-
-| Go (pgx)                                      | Node (`pg`)                                   | Quando usar                          |
-| --------------------------------------------- | --------------------------------------------- | ------------------------------------ |
-| `pgxpool.New(ctx, url)`                       | `new Pool({ connectionString })`              | uma vez, no `main.go`                |
-| `pool.QueryRow(ctx, sql, args...).Scan(&...)` | `(await pool.query(sql, args)).rows[0]`       | uma linha (`SELECT ... WHERE id`, `INSERT ... RETURNING`) |
-| `pool.Query(ctx, sql, args...)` + `rows.Next()` | `(await pool.query(sql, args)).rows`        | várias linhas (`SELECT` de lista)    |
-| `pool.Exec(ctx, sql, args...)`                | `await pool.query(sql, args)`                 | comandos sem retorno (`DELETE`)      |
-| `$1, $2...`                                   | `$1, $2...` (igual!)                          | sempre: nunca concatene valores no SQL |
-
-**`Scan` recebe ponteiros.** `row.Scan(&task.ID, &task.Title, ...)` copia cada coluna
-para um campo. É o mesmo motivo do `&body` no `DecodeJSON`: sem o `&`, o Scan receberia
-uma cópia e não conseguiria preencher a sua variável.
-
-**Erro do banco vira erro do domínio.** Quando nenhuma linha é encontrada, o pgx devolve
-`pgx.ErrNoRows`. O store traduz isso para `ErrNotFound`, e o handler, que nunca ouviu
-falar de SQL, responde 404:
+## O model: uma struct, duas bibliotecas
 
 ```go
-task, err := scanTask(row)
-if errors.Is(err, pgx.ErrNoRows) {
-	return Task{}, ErrNotFound
+type Task struct {
+	ID        int64     `json:"id" gorm:"primaryKey"`
+	Title     string    `json:"title" gorm:"not null"`
+	Done      bool      `json:"done" gorm:"not null;default:false"`
+	CreatedAt time.Time `json:"created_at" gorm:"not null"`
 }
 ```
 
-**Os outros erros ganham contexto com `%w`:** `fmt.Errorf("listar tarefas: %w", err)`.
-No log, um erro aparece assim: `listar tarefas: failed to connect to ...`. O `%w`
-preserva o erro original, então `errors.Is` continua funcionando.
+A tag `json` é lida pelo `encoding/json`, e a tag `gorm` pelo GORM. Pelas **convenções**
+do GORM, sem nenhuma configuração extra: struct `Task` → tabela `tasks`; campo `ID` →
+chave primária com auto incremento; `CreatedAt` → coluna `created_at`, preenchida
+automaticamente ao criar.
 
-## O que mudou no comportamento
+## GORM ↔ Drizzle ↔ SQL
 
-- **O `ctx` agora é usado de verdade.** Todo método do `PostgresStore` repassa o `ctx`
-  para a query. Se o cliente desconectar no meio de uma consulta, o pgx a cancela no banco.
-- **O PostgresStore não tem mutex.** O acesso simultâneo é controlado pelo próprio Postgres,
-  e o pool é seguro para várias goroutines ao mesmo tempo.
-- **O ID e o `created_at` vêm do banco** (`GENERATED ALWAYS AS IDENTITY` e `DEFAULT now()`),
-  devolvidos pelo `RETURNING` do `INSERT`.
-- **O `/health` consulta o banco.** Se o Postgres cair, ele responde 503, o que é útil para
-  orquestradores (Kubernetes, ECS) saberem que a instância não está saudável.
-- **A API só sobe com o banco pronto.** O `main.go` dá 10 segundos para conectar e falha
-  se não conseguir. No Docker Compose, o `depends_on` com `service_healthy` espera o
-  `pg_isready` do Postgres responder antes de iniciar a API.
+| GORM                                              | Drizzle                                        | SQL gerado                                   |
+| ------------------------------------------------- | ---------------------------------------------- | -------------------------------------------- |
+| `db.Order("id").Find(&tasks)`                     | `db.select().from(tasks).orderBy(tasks.id)`    | `SELECT * FROM tasks ORDER BY id`            |
+| `db.First(&task, id)`                             | `db.query.tasks.findFirst({ where: ... })`     | `SELECT * ... WHERE id = $1 ORDER BY id LIMIT 1` |
+| `db.Where("done = ?", false).Find(&tasks)`        | `db.select().from(tasks).where(eq(tasks.done, false))` | `SELECT * ... WHERE done = $1`       |
+| `db.Create(&task)`                                | `db.insert(tasks).values(...).returning()`     | `INSERT ... RETURNING id`                    |
+| `db.Model(&task).Select("title", "done").Updates(task)` | `db.update(tasks).set({...}).where(...)` | `UPDATE tasks SET title = $1, done = $2 WHERE id = $3` |
+| `db.Delete(&Task{}, id)`                          | `db.delete(tasks).where(eq(tasks.id, id))`     | `DELETE FROM tasks WHERE id = $1`            |
+| `db.AutoMigrate(&Task{})`                         | `drizzle-kit push`                             | `CREATE TABLE` / `ALTER TABLE`               |
+
+Três padrões aparecem em toda chamada:
+
+- **`WithContext(ctx)`** repassa o context: se o cliente desconectar, a query é cancelada.
+- **Ponteiros** (`&tasks`, `&task`): o GORM preenche a **sua** variável com o resultado,
+  como o `Scan` e o `DecodeJSON`.
+- **`.Error`** no final: o GORM devolve o erro como campo, e não como segundo retorno.
+
+## Pegadinhas do GORM (todas aparecem no código)
+
+**1. `Updates` com struct ignora zero values.** `done: false`, `title: ""` e `0` são
+pulados sem aviso. Sem o `Select("title", "done")` no `Update`, desmarcar uma tarefa
+simplesmente não seria salvo. O teste `TestGormStoreUpdateSavesZeroValues` existe por
+isso: ele falha se alguém remover o `Select`.
+
+**2. O `AutoMigrate` altera o banco existente.** Ao subir esta versão sobre a tabela
+criada pela versão pgx, ele executou sozinho:
+
+```sql
+ALTER TABLE "tasks" ALTER COLUMN "created_at" DROP DEFAULT
+```
+
+A struct não declara um default para `created_at`, então o GORM ajustou o banco para
+ficar igual a ela. O AutoMigrate cria e altera, mas **nunca apaga nem renomeia** colunas.
+Por mudanças silenciosas assim, muitos times usam migrations versionadas (goose,
+golang-migrate) em produção.
+
+**3. `First` vs `Take`.** `First` adiciona `ORDER BY id`; `Take` pega qualquer linha.
+Os dois devolvem `gorm.ErrRecordNotFound` quando não acham nada, e o store traduz
+isso para `ErrNotFound`, que o handler transforma em 404.
+
+**4. Soft delete.** Se a struct tiver um campo `DeletedAt gorm.DeletedAt`, ou embutir
+`gorm.Model`, o `Delete` passa a só marcar a data de exclusão, e todas as consultas
+começam a filtrar essas linhas automaticamente. Este projeto não usa isso.
+
+## Segurança: SQL injection no GORM
+
+O GORM envia os valores sempre como parâmetros (`$1`, `$2`...). Testado na prática:
+um `POST` com o título `x' OR '1'='1` foi salvo como texto comum.
+
+```go
+db.Where("title = ?", title)          // ✅ seguro: o ? vira parâmetro
+db.First(&task, id)                   // ✅ seguro: id é int64
+db.Where("title = '" + title + "'")   // ❌ concatenação: vulnerável
+db.Order(request.URL.Query().Get("sort")) // ❌ nome de coluna vindo do usuário
+db.First(&task, idQueVeioComoString)  // ❌ a documentação do GORM avisa: use "id = ?"
+```
+
+## Ver o SQL gerado
+
+O `compose.yml` liga `LOG_SQL=true`, então cada SQL aparece no log da API:
+
+```
+sql="UPDATE "tasks" SET "title"=$1$,"done"=$2$ WHERE "id" = $3$"
+```
+
+O log mostra os parâmetros (o GORM exibe `$1` como `$1$`) e não os valores, que é como a
+query é enviada de verdade. Isso também evita gravar dados de usuários no log.
 
 ## Testes
 
-| Arquivo                  | Tipo        | Usa              | Velocidade        |
-| ------------------------ | ----------- | ---------------- | ----------------- |
-| `handler_test.go`        | unitário    | `MemoryStore`    | milissegundos     |
-| `postgres_store_test.go` | integração  | Postgres real    | décimos de segundo |
+| Arquivo              | Tipo        | Usa              | Velocidade         |
+| -------------------- | ----------- | ---------------- | ------------------ |
+| `handler_test.go`    | unitário    | `MemoryStore`    | milissegundos      |
+| `gorm_store_test.go` | integração  | Postgres real    | décimos de segundo |
 
 Os testes de integração usam o banco **`todo_test`**, separado do `todo`, e limpam a
 tabela (`TRUNCATE`) antes de cada teste. Sem a variável `TEST_DATABASE_URL`, por exemplo
 rodando `go test` fora do Docker, eles são **pulados** (`test.Skip`) em vez de falhar.
 
-## `//go:embed`
+## Outros comportamentos
 
-O `schema.sql` é embutido no binário durante a compilação:
-
-```go
-//go:embed schema.sql
-var schema string
-```
-
-O executável não depende do arquivo `.sql` em produção, e a imagem final continua tendo
-só o binário. Projetos maiores usam uma ferramenta de migration (goose, golang-migrate)
-para versionar cada alteração do banco; para uma tabela, o `CREATE TABLE IF NOT EXISTS` basta.
+- **O GormStore não tem mutex.** O acesso simultâneo é controlado pelo Postgres, e o
+  `*gorm.DB` mantém um pool de conexões seguro para várias goroutines.
+- **O `/health` consulta o banco.** Se o Postgres cair, ele responde 503, o que é útil
+  para orquestradores (Kubernetes, ECS) saberem que a instância não está saudável.
+- **A API só sobe com o banco pronto.** O `main.go` dá 10 segundos para conectar, e o
+  `depends_on` com `service_healthy` do Compose espera o Postgres responder antes de
+  iniciar a API.
