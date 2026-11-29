@@ -8,7 +8,7 @@ DIR := $(firstword $(wildcard capitulos/$(CAP)-*))
 GO  := docker compose run --rm go
 
 .DEFAULT_GOAL := help
-.PHONY: help list run ex test test-all fmt vet shell image check-cap todo todo-test todo-pg todo-pg-test todo-pg-psql todo-pg-down
+.PHONY: help list run ex test test-all fmt vet shell image check-cap todo todo-test todo-pg todo-pg-test todo-pg-psql todo-pg-down todo-ddd todo-ddd-test todo-ddd-psql todo-ddd-down
 
 help: ## Mostra os comandos disponíveis
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -27,13 +27,13 @@ test: check-cap ## Roda todos os testes de um capítulo
 	$(GO) go test -v ./$(DIR)/...
 
 test-all: ## Roda os testes do repositório inteiro (capítulos + projetos)
-	$(GO) sh -c 'go test ./... && cd projetos/todo-api && go test ./... && cd ../todo-api-postgres && go test ./...'
+	$(GO) sh -c 'go test ./... && cd projetos/todo-api && go test ./... && cd ../todo-api-postgres && go test ./... && cd ../todo-api-ddd && go test ./...'
 
 fmt: ## Formata todo o código com gofmt
 	$(GO) gofmt -l -w .
 
 vet: ## Análise estática com go vet (capítulos + projetos)
-	$(GO) sh -c 'go vet ./... && cd projetos/todo-api && go vet ./... && cd ../todo-api-postgres && go vet ./...'
+	$(GO) sh -c 'go vet ./... && cd projetos/todo-api && go vet ./... && cd ../todo-api-postgres && go vet ./... && cd ../todo-api-ddd && go vet ./...'
 
 shell: ## Abre um terminal dentro do container Go
 	$(GO) bash
@@ -67,3 +67,18 @@ todo-pg-psql: ## Abre o psql no banco da API (com o Postgres rodando)
 
 todo-pg-down: ## Para a API e o Postgres (os dados continuam salvos no volume)
 	$(TODO_PG) down
+
+# ─── API de tarefas com DDD + SOLID (projetos/todo-api-ddd) ───
+TODO_DDD := docker compose -f projetos/todo-api-ddd/compose.yml
+
+todo-ddd: ## Sobe a API DDD com Postgres em http://localhost:8080 (Ctrl+C para parar)
+	$(TODO_DDD) up --build
+
+todo-ddd-test: ## Roda todos os testes da API DDD (domínio, casos de uso, banco e HTTP)
+	$(TODO_DDD) run --rm test
+
+todo-ddd-psql: ## Abre o psql no banco da API DDD (com o Postgres rodando)
+	$(TODO_DDD) exec postgres psql -U todo -d todo
+
+todo-ddd-down: ## Para a API DDD e o Postgres (os dados continuam salvos no volume)
+	$(TODO_DDD) down

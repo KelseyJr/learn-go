@@ -1,0 +1,53 @@
+# Sobe a API e o Postgres juntos. Da raiz do repositório: make todo-ddd
+# Usa as mesmas portas do todo-api-postgres: rode um projeto de cada vez.
+services:
+  api:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_URL: postgres://todo:todo@postgres:5432/todo?sslmode=disable
+      LOG_SQL: "true" # mostra no log cada SQL gerado pelo GORM
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: todo
+      POSTGRES_PASSWORD: todo
+      POSTGRES_DB: todo
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U todo -d todo"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # Roda todos os testes. O "-p 1" executa um pacote por vez: os testes dos pacotes
+  # postgres e api usam o mesmo banco todo_test e limpam a tabela, então rodando em
+  # paralelo um apagaria os dados do outro no meio do teste.
+  test:
+    image: golang:1.27
+    profiles: ["test"]
+    working_dir: /app
+    volumes:
+      - .:/app
+      - go-mod-cache:/go/pkg/mod
+      - go-build-cache:/root/.cache/go-build
+    environment:
+      TEST_DATABASE_URL: postgres://todo:todo@postgres:5432/todo_test?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: go test -p 1 -v -race ./...
+
+volumes:
+  postgres-data:
+  go-mod-cache:
+  go-build-cache:
