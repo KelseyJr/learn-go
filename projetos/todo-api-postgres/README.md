@@ -55,6 +55,37 @@ store := task.NewGormStore(db)  // aqui
 handler := task.NewHandler(store) // igual: o Handler só conhece a interface Store
 ```
 
+## Organização do `main.go`
+
+O `run()` é um "índice": cada etapa da inicialização é uma função própria.
+
+```go
+func run() error {
+	config := loadConfig()                                       // variáveis de ambiente
+
+	db, err := setupDatabase(config.databaseURL, config.logSQL)  // conecta + AutoMigrate
+	if err != nil {
+		return err
+	}
+	defer database.Close(db)                                     // fecha DEPOIS que o servidor parar
+
+	router := newRouter(db)                                      // store → handler → rotas
+	return serve(config.address, router)                         // servidor + graceful shutdown
+}
+```
+
+Duas regras seguidas aqui:
+
+- **Quem recebe o recurso é quem fecha.** `setupDatabase` devolve a conexão aberta e o
+  `defer Close` fica no `run()`. Dentro de `setupDatabase`, o `defer` fecharia a conexão
+  assim que a função retornasse.
+- **As funções devolvem `error`, e só o `main` encerra o processo.** `os.Exit` e
+  `log.Fatal` encerram o programa sem executar os `defer`s.
+
+Para comparar: a função especial `init()` do Go, que roda sozinha antes do `main`,
+**não** é um bom lugar para conectar ao banco. Ela não pode devolver erro, roda em todo
+import (inclusive nos testes) e obriga a guardar a conexão numa variável global.
+
 ## O model: uma struct, duas bibliotecas
 
 ```go
