@@ -14,8 +14,8 @@ import (
 // Store é tudo o que o Handler precisa da camada de dados.
 //
 // Em Go não existe "implements": qualquer tipo que tenha esses métodos já
-// satisfaz a interface. O MemoryStore satisfaz hoje; um PostgresStore com os
-// mesmos métodos satisfaria amanhã, sem mudar uma linha deste arquivo.
+// satisfaz a interface. Um store em memória, um com SQL escrito à mão ou um com
+// GORM servem igualmente, sem mudar uma linha deste arquivo.
 //
 // Dois nomes continuam curtos de propósito, porque o nome longo daria conflito:
 //   - ctx: chamá-lo de `context` esconderia o pacote context dentro da função

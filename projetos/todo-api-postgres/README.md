@@ -2,8 +2,8 @@
 
 A mesma API do [`todo-api`](../todo-api), agora salvando as tarefas no **Postgres**
 usando o **GORM**, o ORM mais usado em Go. O objetivo é ver na prática o ganho da
-interface `Store`: **o `handler.go` não mudou uma linha**. Entrou um `GormStore` com
-os mesmos métodos, e o `main.go` passou a usá-lo.
+interface `Store`: **o código do `handler.go` não mudou** (só um comentário). Entrou
+um `GormStore` com os métodos da interface, e o `main.go` passou a usá-lo.
 
 > A primeira versão deste projeto usava SQL escrito à mão com o driver pgx.
 > Ela continua no histórico do Git (commit `f54edc2`), útil para comparar.
@@ -40,11 +40,10 @@ projetos/todo-api-postgres/
     ├── httpx/                   ← igual
     └── task/
         ├── model.go             ← + tags gorm:"..." na struct Task
-        ├── handler.go           ← igual (nem uma linha mudou)
-        ├── handler_test.go      ← igual (continua usando o MemoryStore)
-        ├── memory_store.go      ← igual (era store.go; agora só os testes usam)
-        ├── gorm_store.go        ← NOVO: o mesmo CRUD, com GORM
-        └── gorm_store_test.go   ← NOVO: testes de integração com o banco
+        ├── handler.go           ← código igual (só um comentário mudou)
+        ├── handler_test.go      ← mesmos testes, agora contra o banco de teste
+        ├── gorm_store.go        ← NOVO: o mesmo CRUD, com GORM (substitui o store.go)
+        └── gorm_store_test.go   ← NOVO: testes do store contra o banco
 ```
 
 A troca de armazenamento no `main.go`:
@@ -54,6 +53,9 @@ store := task.NewMemoryStore()  // todo-api
 store := task.NewGormStore(db)  // aqui
 handler := task.NewHandler(store) // igual: o Handler só conhece a interface Store
 ```
+
+O store em memória (`MemoryStore`) não existe neste projeto: aqui só há um store, o
+`GormStore`, usado tanto pela API quanto pelos testes.
 
 ## Organização do `main.go`
 
@@ -174,14 +176,15 @@ query é enviada de verdade. Isso também evita gravar dados de usuários no log
 
 ## Testes
 
-| Arquivo              | Tipo        | Usa              | Velocidade         |
-| -------------------- | ----------- | ---------------- | ------------------ |
-| `handler_test.go`    | unitário    | `MemoryStore`    | milissegundos      |
-| `gorm_store_test.go` | integração  | Postgres real    | décimos de segundo |
+| Arquivo              | O que testa                                  | Usa            |
+| -------------------- | -------------------------------------------- | -------------- |
+| `handler_test.go`    | as rotas HTTP (status, JSON, validações)     | Postgres real  |
+| `gorm_store_test.go` | o store direto (CRUD, zero values, 404)      | Postgres real  |
 
-Os testes de integração usam o banco **`todo_test`**, separado do `todo`, e limpam a
-tabela (`TRUNCATE`) antes de cada teste. Sem a variável `TEST_DATABASE_URL`, por exemplo
-rodando `go test` fora do Docker, eles são **pulados** (`test.Skip`) em vez de falhar.
+Todos os testes são de **integração**: usam o banco **`todo_test`**, separado do `todo`,
+e limpam a tabela (`TRUNCATE`) antes de cada teste. Sem a variável `TEST_DATABASE_URL`,
+por exemplo rodando `go test` fora do Docker, eles são **pulados** (`test.Skip`) em vez
+de falhar. Rode sempre com `make todo-pg-test`.
 
 ## Outros comportamentos
 

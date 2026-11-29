@@ -10,8 +10,8 @@ import (
 
 // GormStore guarda as tarefas no Postgres usando o GORM.
 //
-// Ele tem os mesmos métodos do MemoryStore, então também satisfaz a interface
-// Store. Por isso o handler.go não precisou mudar nada para usá-lo.
+// Ele tem todos os métodos da interface Store (handler.go), então a satisfaz.
+// Por isso o handler.go não precisou mudar nada para usá-lo.
 //
 // O GORM gera o SQL a partir dos métodos encadeados e das convenções do model
 // (veja model.go). Os comentários mostram o SQL que cada chamada gera; para ver
